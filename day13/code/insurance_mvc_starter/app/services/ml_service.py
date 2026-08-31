@@ -100,9 +100,15 @@ def _encode_features(df: pd.DataFrame):
 _prepare_features = _encode_features
 
 
-def _load_customers_df(db: Session) -> pd.DataFrame:
-    """从 customers 表读取数据到 DataFrame"""
-    customers = db.query(Customer).all()
+def _load_customers_df(db: Session, user_id: int = None) -> pd.DataFrame:
+    """从 customers 表读取数据到 DataFrame
+
+    user_id 非空时仅读取该用户上传的数据（员工预测/可视化隔离视角）；None=全量（admin）。
+    """
+    query = db.query(Customer)
+    if user_id is not None:
+        query = query.filter(Customer.uploaded_by == user_id)
+    customers = query.all()
     if not customers:
         raise BizException(2001, "无客户数据，请先上传数据", 400)
     data = []

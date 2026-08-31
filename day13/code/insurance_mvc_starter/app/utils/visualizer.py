@@ -33,19 +33,24 @@ plt.rcParams["font.sans-serif"] = ["SimHei", "Microsoft YaHei", "WenQuanYi Zen H
 plt.rcParams["axes.unicode_minus"] = False    # 解决负号"-"显示方块问题
 
 
-def generate_chart(db: Session, chart_type: str) -> dict:
+def generate_chart(db: Session, chart_type: str, user_id: int = None) -> dict:
     """生成指定类型的图表，返回 {chart_type, image_base64, format}
 
+    user_id 非空时仅对该用户上传的数据画图（员工隔离视角）；None=全量（admin）。
+
     逐字思路：
-    1. 查数据（id/gender/age/annual_premium/response 四列够画全部图）
+    1. 查数据（id/gender/age/annual_premium/response 四列够画全部图），可附加 uploaded_by 过滤
     2. 按 chart_type 分发到对应的绘图函数
     3. 保存到内存 BytesIO -> base64 编码
     4. 关闭 figure 防泄漏
     """
-    rows = db.query(
+    q = db.query(
         Customer.id, Customer.gender, Customer.age,
         Customer.annual_premium, Customer.response,
-    ).all()
+    )
+    if user_id is not None:
+        q = q.filter(Customer.uploaded_by == user_id)
+    rows = q.all()
 
     if not rows:
         # 无数据画一个空图提示

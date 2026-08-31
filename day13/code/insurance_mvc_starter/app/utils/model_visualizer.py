@@ -44,35 +44,36 @@ def _parse_viz_data(experiment: Experiment) -> dict:
         return {}
 
 
-def generate_model_chart(db: Session, chart_type: str, model_name: str = None) -> dict:
+def generate_model_chart(db: Session, chart_type: str, model_name: str = None, user_id: int = None) -> dict:
     """生成模型评估图表
 
     chart_type: roc_curve / metrics_comparison / confusion_matrix / feature_importance
     model_name: confusion_matrix / feature_importance 必填
+    user_id: 员工可视化仅基于自己数据（透传给 _load_customers_df 的 fallback 计算分支）
     """
     if chart_type not in VALID_MODEL_CHART_TYPES:
         raise BizException(1001, f"未知图表类型: {chart_type}", 400)
 
     if chart_type == "roc_curve":
-        fig = _draw_roc_curve(db)
+        fig = _draw_roc_curve(db, user_id=user_id)
     elif chart_type == "metrics_comparison":
         fig = _draw_metrics_comparison(db)
     elif chart_type == "confusion_matrix":
         if not model_name:
             raise BizException(1001, "confusion_matrix 图表需要传入 model 参数", 400)
-        fig = _draw_confusion_matrix(db, model_name)
+        fig = _draw_confusion_matrix(db, model_name, user_id=user_id)
     elif chart_type == "feature_importance":
         if not model_name:
             raise BizException(1001, "feature_importance 图表需要传入 model 参数", 400)
-        fig = _draw_feature_importance(db, model_name)
+        fig = _draw_feature_importance(db, model_name, user_id=user_id)
 
     return _fig_to_base64(fig, chart_type)
 
 
-def _draw_roc_curve(db: Session) -> plt.Figure:
+def _draw_roc_curve(db: Session, user_id: int = None) -> plt.Figure:
     """画 ROC 曲线（用最佳模型）
 
-    优先从 experiments.params 读取 ROC 坐标，无数据时 fallback 重新计算
+    优先从 experiments.params 读取 ROC 坐标，无数据时 fallback 重新计算（按用户作用域）
     """
     best = Experiment.find_best(db)
     if not best:
@@ -90,7 +91,7 @@ def _draw_roc_curve(db: Session) -> plt.Figure:
         bundle = load_model(best.model_name)
         model = bundle["model"]
         scaler = bundle["scaler"]
-        df = _load_customers_df(db)
+        df = _load_customers_df(db, user_id=user_id)
         X, y = _encode_features(df)
         X = _apply_scaler(scaler, X)
         y_prob = model.predict_proba(X)[:, 1] if hasattr(model, "predict_proba") else model.predict(X)
@@ -139,10 +140,10 @@ def _draw_metrics_comparison(db: Session) -> plt.Figure:
     return fig
 
 
-def _draw_confusion_matrix(db: Session, model_name: str) -> plt.Figure:
+def _draw_confusion_matrix(db: Session, model_name: str, user_id: int = None) -> plt.Figure:
     """画混淆矩阵热力图
 
-    优先从 experiments.params 读取混淆矩阵，无数据时 fallback 重新计算
+    优先从 experiments.params 读取混淆矩阵，无数据时 fallback 重新计算（按用户作用域）
     """
     # 查该模型最新的实验记录
     exp = db.query(Experiment).filter(
@@ -162,7 +163,7 @@ def _draw_confusion_matrix(db: Session, model_name: str) -> plt.Figure:
         bundle = load_model(model_name)
         model = bundle["model"]
         scaler = bundle["scaler"]
-        df = _load_customers_df(db)
+        df = _load_customers_df(db, user_id=user_id)
         X, y = _encode_features(df)
         X = _apply_scaler(scaler, X)
         y_pred = model.predict(X)
@@ -177,10 +178,11 @@ def _draw_confusion_matrix(db: Session, model_name: str) -> plt.Figure:
     return fig
 
 
-def _draw_feature_importance(db: Session, model_name: str) -> plt.Figure:
+def _draw_feature_importance(db: Session, model_name: str, user_id: int = None) -> plt.Figure:
     """画特征重要度条形图
 
     优先从 experiments.params 读取特征重要性，无数据时 fallback 从 model 读取
+    user_id 保留以对齐签名（fallback 分支读取的是模型自带 feature_importances_，不依赖数据范围）
     """
     importances = None
     feature_names = None

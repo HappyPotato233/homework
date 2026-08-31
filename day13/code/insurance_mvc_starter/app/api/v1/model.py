@@ -106,12 +106,14 @@ def predict_upload():
 @bp.route("/visualization/<chart_type>", methods=["GET"])
 @login_required
 def visualization(chart_type):
-    """3.6 模型评估可视化"""
+    """3.6 模型评估可视化（user 仅基于自己数据，admin 全量）"""
     if chart_type not in VALID_MODEL_CHART_TYPES:
         raise BizException(1001, f"未知图表类型: {chart_type}", 400)
+    user = get_current_user()
+    user_id = None if user.role == "admin" else user.id
     model_name = request.args.get("model", None)
     db = get_db()
-    data = generate_model_chart(db, chart_type, model_name)
+    data = generate_model_chart(db, chart_type, model_name, user_id=user_id)
     return json(data)
 
 
