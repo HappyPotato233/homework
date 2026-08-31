@@ -79,6 +79,8 @@ class Customer(Base):
                 query = query.filter(cls.id == keyword_id)
             except (ValueError, TypeError):
                 pass  # 非数字 keyword 不做过滤，返回空
+        if filters.get("uploaded_by") is not None:
+            query = query.filter(cls.uploaded_by == filters["uploaded_by"])
 
         total = query.count()
         items = query.order_by(cls.id).offset((page - 1) * per_page).limit(per_page).all()
@@ -133,5 +135,6 @@ def _to_dict(c: Customer) -> dict:
         "vintage": c.vintage,
         "response": c.response,
         "predicted_prob": c.predicted_prob,
+        "uploaded_by": c.uploaded_by,
         "created_at": c.created_at.isoformat() if c.created_at else None,
     }
