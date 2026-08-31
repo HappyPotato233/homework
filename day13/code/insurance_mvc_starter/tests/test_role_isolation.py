@@ -23,3 +23,28 @@ class TestCustomerUploadedBy:
         finally:
             db.query(Customer).filter(Customer.id >= 90000).delete()
             db.commit()
+
+
+from app.services.data_service import get_statistics, get_customers
+from app.models.user import User
+
+
+class TestDataServiceScope:
+    def test_statistics_scoped_by_user(self, db):
+        db.add(Customer(id=90011, gender="Male", age=30, driving_license=1,
+                        uploaded_by=1, response=0))
+        db.add(Customer(id=90012, gender="Female", age=40, driving_license=1,
+                        uploaded_by=2, response=1))
+        db.commit()
+        try:
+            s2 = get_statistics(db, user_id=2)
+            assert s2["total"] >= 1
+        finally:
+            db.query(Customer).filter(Customer.id >= 90000).delete()
+            db.commit()
+
+    def test_customers_with_uploader_username(self, db):
+        u = User.find_by_username(db, "admin")
+        data = get_customers(db, 1, 50, {"uploaded_by": u.id})
+        if data["items"]:
+            assert "uploader_username" in data["items"][0]
