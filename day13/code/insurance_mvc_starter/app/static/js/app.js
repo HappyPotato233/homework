@@ -2,6 +2,10 @@
 const App = {
     state: { user: null },
 
+    /* Dashboard 渲染缓存 + 静默刷新（切回秒开） */
+    dashboardCache: null,      // { html, lastFetch }，仅首次成功渲染后写入
+    dashboardFetchSeq: 0,      // 请求序号，防竞态：只接受最新一次静默刷新的结果
+
     /* ===== 路由表 ===== */
     routes: {
         '/auth/login': { render: () => Auth.renderLogin(), public: true, title: '登录' },
@@ -17,6 +21,18 @@ const App = {
     /* ===== 初始化 ===== */
     async init() {
         window.addEventListener('popstate', () => this.router());
+        // 全局事件委托：一次性绑定内部导航拦截，覆盖异步渲染窗口期的动态链接，
+        // 避免点击 <a href="/..."> 触发整页刷新清空内存缓存
+        document.addEventListener('click', (e) => {
+            const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+            if (!a) return;
+            const href = a.getAttribute('href');
+            if (!href || !href.startsWith('/') || href.startsWith('//')) return; // 外链(//)、锚点(#)不受影响
+            if (a.target === '_blank') return; // target="_blank" 新窗口打开，不拦截
+            if (e.defaultPrevented) return; // 已有 onClick 处理（如 return false）则不重复路由
+            e.preventDefault();
+            App.navigate(href);
+        });
         const token = API.getToken();
         if (token) {
             try { this.state.user = await API.me(); }
@@ -57,7 +73,6 @@ const App = {
                 content.innerHTML = '<div class="loading-spinner"></div>';
                 content.innerHTML = await route.render() || '';
             }
-            this.bindLayoutEvents();
         } catch (err) {
             this.toast(err.message || '加载失败', 'error');
         }
@@ -106,7 +121,10 @@ const App = {
         return `<a href="${path}" class="${active}"><i class="bi ${icon}"></i> ${label}</a>`;
     },
 
-    bindLayoutEvents() {},
+    bindLayoutEvents() {
+        // 已废弃：导航拦截改为 init() 中的 document 全局 click 事件委托，一次性绑定，
+        // 覆盖异步渲染窗口期与静默刷新后的动态链接，此方法保留空实现以兼容历史调用
+    },
 
     async logout() {
         try { await API.logout(); } catch {}
@@ -117,15 +135,36 @@ const App = {
 
     /* ===== Dashboard ===== */
     async renderDashboard() {
-        let stats, best, targets;
-        try { stats = await API.statistics(); } catch { stats = null; }
-        try { best = await API.bestModel(); } catch { best = null; }
-        try { targets = await API.targets({ percentile: 0.9, page: 1, per_page: 1 }); } catch { targets = null; }
+        // 命中缓存：同步返回缓存的 html（秒开、不转圈），随后后台静默刷新
+        if (this.dashboardCache) {
+            this.silentRefreshDashboard();
+            return this.dashboardCache.html;
+        }
+        // 首次进入：await 并行拉取（router 已展示 loading-spinner），成功渲染后写入缓存
+        const html = await this._buildDashboardHtml();
+        this.dashboardCache = { html, lastFetch: Date.now() };
+        return html;
+    },
+
+    /* 拉取四个统计接口并生成 Dashboard HTML（任一失败不影响整体，失败对应值为 null） */
+    async _buildDashboardHtml() {
+        // 并行拉取四个统计接口，任一失败不影响整体（失败对应值为 null）
+        const [statsRes, bestRes, targetsRes, emailStatsRes] = await Promise.allSettled([
+            API.statistics(),
+            API.bestModel(),
+            API.targets({ percentile: 0.9, page: 1, per_page: 1 }),
+            API.emailStats(),
+        ]);
+        const stats = statsRes.status === 'fulfilled' ? statsRes.value : null;
+        const best = bestRes.status === 'fulfilled' ? bestRes.value : null;
+        const targets = targetsRes.status === 'fulfilled' ? targetsRes.value : null;
+        const emailStats = emailStatsRes.status === 'fulfilled' ? emailStatsRes.value : null;
 
         const total = stats?.total || 0;
         const predicted = total > 0 ? total : 0; // predicted_prob 不单独统计
         const highPot = targets?.total || 0;
         const rocAuc = best?.roc_auc ? (best.roc_auc * 100).toFixed(1) + '%' : '--';
+        const emailCount = emailStats ? emailStats.total : '--';
 
         return `
         <div class="funnel mb-4">
@@ -146,7 +185,7 @@ const App = {
             </div>
             <div class="funnel-step">
                 <div class="step-icon"><i class="bi bi-envelope-check"></i></div>
-                <div class="step-value">--</div>
+                <div class="step-value">${emailCount === '--' ? '--' : emailCount.toLocaleString()}</div>
                 <div class="step-label">已生成邮件</div>
             </div>
         </div>
@@ -207,6 +246,20 @@ const App = {
                 </div>
             </div>
         </div>`;
+    },
+
+    /* 后台静默刷新：不阻塞首屏，完成后更新缓存，并仅在仍停留仪表盘时写入 DOM */
+    async silentRefreshDashboard() {
+        const seq = ++this.dashboardFetchSeq;
+        const html = await this._buildDashboardHtml();
+        // 竞态防护：若期间已发起更新的刷新请求，丢弃本次过期结果，避免旧数据覆盖新缓存
+        if (seq !== this.dashboardFetchSeq) return;
+        this.dashboardCache = { html, lastFetch: Date.now() };
+        // 仅在仍处于仪表盘页面时才写入页面，避免污染其他路由内容
+        if (location.pathname === '/dashboard') {
+            const content = document.getElementById('page-content');
+            if (content) content.innerHTML = html;
+        }
     },
 
     /* ===== 组件 ===== */

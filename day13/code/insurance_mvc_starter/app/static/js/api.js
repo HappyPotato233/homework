@@ -73,6 +73,7 @@ const API = {
 
     /* ===== Email ===== */
     targets: (params = {}) => API.request('GET', '/email/targets' + API.toQuery(params)),
+    emailStats: () => API.request('GET', '/email/stats'),
     generateEmails: (body = {}) => API.request('POST', '/email/generate', { body }),
     getPrompt: () => API.request('GET', '/email/prompt'),
     updatePrompt: (content) => API.request('PUT', '/email/prompt', { body: { content } }),

@@ -11,5 +11,6 @@ from app.models.experiment import Experiment
 from app.models.email_record import EmailRecord
 from app.models.prompt_template import PromptTemplate
 from app.models.operation_log import OperationLog
+from app.models.prediction import Prediction
 
-__all__ = ["Base", "User", "Customer", "Experiment", "EmailRecord", "PromptTemplate", "OperationLog"]
+__all__ = ["Base", "User", "Customer", "Experiment", "EmailRecord", "PromptTemplate", "OperationLog", "Prediction"]

@@ -5,6 +5,11 @@ window.EmailPage = {
     currentTab: 'targets',
     selectedRecords: new Set(),
 
+    // 渲染缓存 + 竞态防护（参照 app.js dashboardCache / dashboardFetchSeq 模式）
+    emailCache: null,
+    emailFetchSeq: 0,
+    emailFetching: false,
+
     // 高潜客户
     targetsPercentile: 0.9,
     targetsPage: 1,
@@ -29,7 +34,15 @@ window.EmailPage = {
         this.selectedRecords = new Set();
         this.targetsPage = 1;
 
-        // 预加载首个 Tab（高潜客户），避免闪烁
+        // 命中缓存：用缓存数据同步重建页面（秒开、不转圈），随后后台静默刷新
+        if (this.emailCache) {
+            this.targetsData = this.emailCache.targetsData;
+            this._targetsCachedPage = 1; // 缓存对应第 1 页数据
+            const html = this.tabShell(this.renderTargets());
+            this.silentRefreshEmail();
+            return html;
+        }
+        // 首次进入：await 拉取 targets 并渲染（router 已展示 loading-spinner），成功后写入缓存
         let initial = App.loading();
         try {
             this.targetsData = await API.targets({
@@ -38,11 +51,43 @@ window.EmailPage = {
                 per_page: this.targetsPerPage,
             });
             initial = this.renderTargets();
+            this.emailCache = {
+                targetsData: this.targetsData,
+                lastFetch: Date.now(),
+            };
         } catch (err) {
             initial = App.emptyState('bi-exclamation-triangle', err.message || '加载失败，请先完成模型预测');
             App.toast(err.message || '加载失败', 'error');
         }
         return this.tabShell(initial);
+    },
+
+    /* 后台静默刷新：不阻塞秒开，重新拉取 targets 更新缓存，仅停留邮件页且仍在高潜客户 Tab 时写回 DOM */
+    async silentRefreshEmail() {
+        if (this.emailFetching) return; // 防并发静默刷新
+        this.emailFetching = true;
+        const seq = ++this.emailFetchSeq;
+        try {
+            const targets = await API.targets({
+                percentile: this.targetsPercentile,
+                page: 1,
+                per_page: this.targetsPerPage,
+            });
+            // 竞态防护：仅接受最新一次刷新结果，过期结果丢弃
+            if (seq !== this.emailFetchSeq) return;
+            this.targetsData = targets;
+            this.emailCache = { targetsData: targets, lastFetch: Date.now() };
+            // 仅停留邮件页且仍显示高潜客户 Tab 时写回 DOM，避免覆盖用户正查看的其他 Tab
+            if (location.pathname === '/email' && this.currentTab === 'targets') {
+                const content = document.getElementById('email-content');
+                if (content) content.innerHTML = this.renderTargets();
+            }
+        } catch (err) {
+            // 静默刷新失败不打断当前页面，仅提示
+            App.toast(err.message || '刷新失败', 'error');
+        } finally {
+            this.emailFetching = false;
+        }
     },
 
     /* ===== Tab 外壳 ===== */
@@ -85,6 +130,11 @@ window.EmailPage = {
         this.targetsPage = page || 1;
         const el = document.getElementById('email-content');
         if (!el) return;
+        // 已缓存且页码未变：直接渲染复用数据，避免切 Tab 重复请求
+        if (this.targetsData && this.targetsPage === (this._targetsCachedPage || 1)) {
+            el.innerHTML = this.renderTargets();
+            return;
+        }
         el.innerHTML = App.loading();
         try {
             this.targetsData = await API.targets({
@@ -92,6 +142,7 @@ window.EmailPage = {
                 page: this.targetsPage,
                 per_page: this.targetsPerPage,
             });
+            this._targetsCachedPage = this.targetsPage;
             el.innerHTML = this.renderTargets();
         } catch (err) {
             el.innerHTML = App.emptyState('bi-exclamation-triangle', err.message || '加载失败');
@@ -151,6 +202,11 @@ window.EmailPage = {
         const slider = document.getElementById('target-percentile');
         if (slider) this.targetsPercentile = parseFloat(slider.value);
         this.targetsPage = 1;
+        // 分位数变化需强制重新拉取：失效 targets 数据缓存与渲染缓存，并使进行中的静默刷新过期
+        this.targetsData = null;
+        this._targetsCachedPage = null;
+        this.emailCache = null;
+        this.emailFetchSeq++;
         this.loadTargets(1);
     },
 
@@ -612,7 +668,7 @@ window.EmailPage = {
                         </div>
                     </div>
                     <textarea class="form-control mono" id="edit-content" rows="12" style="font-size:13px;">${this.escape(r.content || '')}</textarea>
-                    <iframe id="edit-preview" srcdoc="" style="width:100%;height:300px;border:1px solid var(--color-border);border-radius:var(--radius);background:#fff;display:none;" sandbox="allow-same-origin"></iframe>
+                    <iframe id="edit-preview" srcdoc="" style="width:100%;height:300px;border:1px solid var(--color-border);border-radius:var(--radius);background:#fff;display:none;" sandbox="allow-same-origin" onload="if(this.contentDocument)this.style.height=this.contentDocument.documentElement.scrollHeight+'px'"></iframe>
                 </div>`, `EmailPage.doSaveRecord(${r.id})`, '保存');
         } catch (err) {
             App.closeModal();
